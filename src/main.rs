@@ -40,8 +40,20 @@ async fn main() -> anyhow::Result<()> {
     init_logging();
     let cli = Cli::parse();
 
+    // `--completions <shell>` prints a completion script and exits (no trace).
+    if let Some(shell) = cli.completions {
+        use clap::CommandFactory;
+        clap_complete::generate(shell, &mut Cli::command(), "pathview", &mut std::io::stdout());
+        return Ok(());
+    }
+
+    let target = cli
+        .target
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("a TARGET is required (see --help)"))?;
+
     // Resolve the target to an IP up front so the whole run has a fixed anchor.
-    let target_ip = resolve_target(&cli.target).await?;
+    let target_ip = resolve_target(&target).await?;
 
     // The single event bus. Generous buffer so a burst of probes/enrichment
     // never stalls the network task on a slow render.
@@ -59,7 +71,7 @@ async fn main() -> anyhow::Result<()> {
 
     let enricher = if cli.no_enrich { None } else { Some(Enricher::new()) };
 
-    let state = TraceState::new(cli.target.clone(), target_ip, cli.max_hops);
+    let state = TraceState::new(target.clone(), target_ip, cli.max_hops);
 
     // The UI loop keeps `tx` to spawn enrichment, so it drives its own exit
     // off the engine's `Event::Finished` rather than channel closure.

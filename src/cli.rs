@@ -12,7 +12,13 @@ use crate::engine::EngineConfig;
 #[command(name = "pathview", version, about, long_about = None)]
 pub struct Cli {
     /// Hostname or IP address to trace (e.g. `1.1.1.1` or `example.com`).
-    pub target: String,
+    ///
+    /// Optional only so `--completions` can run without a target.
+    pub target: Option<String>,
+
+    /// Print shell completions for the given shell to stdout and exit.
+    #[arg(long, value_name = "SHELL")]
+    pub completions: Option<clap_complete::Shell>,
 
     /// Maximum number of hops (TTL) to probe.
     #[arg(short = 'm', long, default_value_t = 30, value_parser = clap::value_parser!(u8).range(1..=64))]

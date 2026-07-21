@@ -13,6 +13,8 @@
 /debian/debhelper-build-stamp
 /debian/*.substvars
 /debian/*.debhelper.log
+# Default --map output artifact (not the template in src/)
+/pathview_map.html
 # Editor/OS cruft
 **/*.rs.bk
 .DS_Store

@@ -29,6 +29,9 @@ endif
 
 override_dh_auto_install:
 	install -Dpm0755 target/release/pathview debian/pathview/usr/bin/pathview
+	install -Dpm0644 completions/pathview.bash debian/pathview/usr/share/bash-completion/completions/pathview
+	install -Dpm0644 completions/_pathview debian/pathview/usr/share/zsh/vendor-completions/_pathview
+	install -Dpm0644 completions/pathview.fish debian/pathview/usr/share/fish/vendor_completions.d/pathview.fish
 
 override_dh_auto_clean:
 	cargo clean || true

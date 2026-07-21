@@ -41,6 +41,9 @@ assets = [
     ["LICENSE-MIT", "usr/share/doc/pathview/LICENSE-MIT", "644"],
     ["LICENSE-APACHE", "usr/share/doc/pathview/LICENSE-APACHE", "644"],
     ["README.md", "usr/share/doc/pathview/README.md", "644"],
+    ["completions/pathview.bash", "usr/share/bash-completion/completions/pathview", "644"],
+    ["completions/pathview.fish", "usr/share/fish/vendor_completions.d/pathview.fish", "644"],
+    ["completions/_pathview", "usr/share/zsh/vendor-completions/_pathview", "644"],
 ]
 
 # ---------------------------------------------------------------------------
@@ -54,6 +57,9 @@ assets = [
     { source = "LICENSE-MIT", dest = "/usr/share/licenses/pathview/LICENSE-MIT", mode = "644", doc = true },
     { source = "LICENSE-APACHE", dest = "/usr/share/licenses/pathview/LICENSE-APACHE", mode = "644", doc = true },
     { source = "README.md", dest = "/usr/share/doc/pathview/README.md", mode = "644", doc = true },
+    { source = "completions/pathview.bash", dest = "/usr/share/bash-completion/completions/pathview", mode = "644" },
+    { source = "completions/pathview.fish", dest = "/usr/share/fish/vendor_completions.d/pathview.fish", mode = "644" },
+    { source = "completions/_pathview", dest = "/usr/share/zsh/site-functions/_pathview", mode = "644" },
 ]
 
 [package.metadata.generate-rpm.requires]
@@ -67,6 +73,7 @@ libc = "0.2"
 
 # ---- CLI ----------------------------------------------------------------
 clap = { version = "4.5", features = ["derive"] }
+clap_complete = "4.5"
 
 # ---- Errors & logging ---------------------------------------------------
 anyhow = "1.0"
