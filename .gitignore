@@ -1,0 +1,18 @@
+# Rust build output
+/target
+# Release/dist artifacts
+/dist
+# Vendored crates (only created for offline PPA/Fedora builds)
+/vendor
+# Native package build leftovers
+*.deb
+*.rpm
+/debian/.cargo
+/debian/pathview/
+/debian/files
+/debian/debhelper-build-stamp
+/debian/*.substvars
+/debian/*.debhelper.log
+# Editor/OS cruft
+**/*.rs.bk
+.DS_Store

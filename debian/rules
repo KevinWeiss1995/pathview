@@ -1,0 +1,35 @@
+#!/usr/bin/make -f
+# Build pathview with cargo under debhelper.
+#
+# Note: this fetches crates from the network at build time. Launchpad PPA
+# builders are network-isolated, so for a PPA you must vendor dependencies
+# (`cargo vendor`) and point CARGO_HOME at them, or build the .deb with
+# `cargo deb` and host it in your own apt repository instead.
+
+export CARGO_HOME = $(CURDIR)/debian/.cargo
+# Real hardening for the Rust binary: full RELRO + immediate binding. Note that
+# dpkg-buildflags / DEB_BUILD_MAINT_OPTIONS do NOT reach rustc, so set RUSTFLAGS
+# directly. (PIE is already the default for rustc on Debian.)
+export RUSTFLAGS = -Clink-arg=-Wl,-z,relro,-z,now
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	cargo build --release --locked
+
+# Honor `DEB_BUILD_OPTIONS=nocheck`. The else branch is required so the recipe is
+# never empty — an empty override would fall through to the `%: dh $@` rule.
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	cargo test --release --locked
+else
+	@echo "pathview: skipping test suite (nocheck)"
+endif
+
+override_dh_auto_install:
+	install -Dpm0755 target/release/pathview debian/pathview/usr/bin/pathview
+
+override_dh_auto_clean:
+	cargo clean || true
+	rm -rf debian/.cargo

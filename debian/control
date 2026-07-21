@@ -1,0 +1,30 @@
+Source: pathview
+Section: net
+Priority: optional
+Maintainer: Kweiss <kjweiss1995@gmail.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ cargo,
+ rustc (>= 1.75),
+ libc6-dev,
+ pkg-config
+Standards-Version: 4.6.2
+Homepage: https://github.com/KevinWeiss1995/pathview
+Rules-Requires-Root: no
+
+Package: pathview
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: modern, fast, beautiful traceroute replacement
+ pathview traces the network path to a target and renders it as a clean,
+ scannable live view. A concurrent, asynchronous engine fires every probe up
+ front and drains the replies as they arrive, so a full path resolves in
+ roughly one round-trip instead of walking each hop sequentially.
+ .
+ Each hop is tagged into a human-readable journey (Home Network -> Local ISP
+ Edge -> Internet Backbone -> Target Infrastructure) and enriched with GeoIP,
+ ASN, ISP, and location data, alongside dense engineer-facing columns
+ (min/avg/max latency, jitter, packet loss).
+ .
+ An opt-in --map flag renders a standalone interactive Leaflet route map,
+ opening a browser locally or, over SSH, saving the file with a download hint.

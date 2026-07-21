@@ -1,0 +1,122 @@
+.\" Manpage for pathview.
+.TH PATHVIEW 1 "2026-07-21" "pathview 0.1.0" "User Commands"
+.SH NAME
+pathview \- a modern, fast, beautiful traceroute replacement
+.SH SYNOPSIS
+.B pathview
+.RI [ OPTIONS ]
+.I TARGET
+.SH DESCRIPTION
+.B pathview
+traces the network path to
+.I TARGET
+(a hostname or IP address) and renders it as a clean, scannable live view. A
+concurrent, asynchronous engine fires every probe up front and drains the
+replies as they arrive, so a full path resolves in roughly one round\-trip
+instead of walking each hop sequentially.
+.PP
+Each hop is tagged into a human\-readable journey \(em
+.RB \(lq "Home Network" \(rq
+\(->
+.RB \(lq "Local ISP Edge" \(rq
+\(->
+.RB \(lq "Internet Backbone" \(rq
+\(->
+.RB \(lq "Target Infrastructure" \(rq
+\(em and enriched with GeoIP, ASN, ISP, and location data, alongside dense
+engineer\-facing columns (min/avg/max latency, jitter, packet loss).
+.PP
+By default the live terminal UI is used when standard output is a terminal;
+otherwise output falls back to a plain, pipe\-friendly stream. The terminal UI
+holds the final view on completion until you press
+.BR q .
+.SH PRIVILEGES
+On macOS, pathview uses unprivileged datagram ICMP sockets and needs no
+elevation. On Linux it uses a raw ICMP socket, which requires the
+.B CAP_NET_RAW
+capability:
+.PP
+.RS
+.B sudo setcap cap_net_raw+ep $(command \-v pathview)
+.RE
+.PP
+\&...or run it with
+.BR sudo .
+.SH OPTIONS
+.TP
+.BR \-m ", " \-\-max\-hops " " \fIN\fR
+Maximum number of hops (TTL) to probe. Default: 30.
+.TP
+.BR \-q ", " \-\-probes " " \fIN\fR
+Probes fired per hop, used for jitter and loss statistics. Default: 3.
+.TP
+.BR \-w ", " \-\-probe\-timeout\-ms " " \fIMS\fR
+Per\-probe wait, in milliseconds, before a probe is considered lost.
+Default: 1500.
+.TP
+.BR \-\-overall\-timeout\-ms " " \fIMS\fR
+Hard ceiling on total trace duration, in milliseconds. Default: 8000.
+.TP
+.B \-\-plain
+Disable the live TUI and stream plain lines instead. Automatically enabled when
+standard output is not a terminal.
+.TP
+.B \-\-no\-enrich
+Skip all GeoIP/ASN enrichment; make no outbound network calls.
+.TP
+.B \-\-map
+After the trace, generate a standalone interactive Leaflet map of the route.
+Opens a browser locally; over SSH or a headless session, saves the file and
+prints a download hint instead.
+.TP
+.BR \-\-map\-mode " " \fIauto\fR | \fIopen\fR | \fIsave\fR
+Force map delivery behavior instead of auto\-detecting the environment.
+Default: auto.
+.TP
+.BR \-\-map\-out " " \fIFILE\fR
+Path to write the generated map. Default: pathview_map.html.
+.TP
+.BR \-h ", " \-\-help
+Print help.
+.TP
+.BR \-V ", " \-\-version
+Print version.
+.SH EXAMPLES
+.TP
+.B pathview google.com
+Live TUI trace with the human journey ribbon.
+.TP
+.B pathview 1.1.1.1 \-\-plain
+Streaming plain output, ideal over SSH or in pipes.
+.TP
+.B pathview 8.8.8.8 \-\-map
+Trace and open an interactive route map (auto local/remote behavior).
+.TP
+.B pathview example.com \-\-no\-enrich
+Path only, with zero outbound calls.
+.SH ENVIRONMENT
+.TP
+.B RUST_LOG
+Controls diagnostic logging verbosity (written to standard error). Default:
+.BR warn .
+.TP
+.B SSH_CONNECTION ", " SSH_CLIENT ", " SSH_TTY
+When set, the \fB\-\-map\fR flag treats the session as remote and never launches
+a browser.
+.TP
+.B DISPLAY ", " WAYLAND_DISPLAY
+On Linux/BSD, presence of either marks a local graphical session for
+\fB\-\-map\fR.
+.SH EXIT STATUS
+Returns 0 on success and non\-zero if the target cannot be resolved or a socket
+cannot be opened.
+.SH FILES
+.TP
+.I ~/.cache/pathview/geo.json
+On\-disk memo cache of GeoIP/ASN lookups.
+.SH SEE ALSO
+.BR traceroute (8),
+.BR mtr (8),
+.BR ping (8)
+.SH AUTHOR
+Kweiss <kjweiss1995@gmail.com>

@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>pathview — route map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: rgba(17, 22, 30, 0.92);
+    --panel-solid: #11161e;
+    --border: rgba(255, 255, 255, 0.09);
+    --text: #e7edf3;
+    --muted: #8b98a8;
+    --faint: #5b6675;
+    --accent: #38bdf8;
+    --chip: rgba(56, 189, 248, 0.12);
+    --shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+    --r-home: #34d399;
+    --r-private: #6ee7b7;
+    --r-local_isp: #38bdf8;
+    --r-backbone: #818cf8;
+    --r-exchange: #c084fc;
+    --r-target: #fbbf24;
+    --r-destination: #f87171;
+    --r-unknown: #64748b;
+  }
+  html[data-theme="light"] {
+    --bg: #eef2f6;
+    --panel: rgba(255, 255, 255, 0.94);
+    --panel-solid: #ffffff;
+    --border: rgba(15, 23, 42, 0.12);
+    --text: #0f172a;
+    --muted: #52617a;
+    --faint: #94a3b8;
+    --accent: #0284c7;
+    --chip: rgba(2, 132, 199, 0.1);
+    --shadow: 0 10px 40px rgba(15, 23, 42, 0.18);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: var(--text);
+    background: var(--bg);
+  }
+  #map { position: absolute; inset: 0; background: var(--bg); }
+  .mono { font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+  /* ---- top bar ---- */
+  #topbar {
+    position: absolute; top: 0; left: 0; right: 0; z-index: 1200;
+    display: flex; align-items: center; gap: 16px;
+    padding: 10px 16px;
+    background: linear-gradient(180deg, var(--panel), rgba(11, 15, 20, 0));
+    pointer-events: none;
+  }
+  #topbar > * { pointer-events: auto; }
+  .brand { display: flex; align-items: baseline; gap: 10px; }
+  .brand .logo { font-weight: 800; letter-spacing: -0.02em; font-size: 18px; }
+  .brand .logo .dot { color: var(--accent); }
+  .brand .target { color: var(--muted); font-size: 13px; }
+  .brand .target b { color: var(--text); font-weight: 600; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip {
+    display: flex; flex-direction: column; line-height: 1.1;
+    padding: 6px 12px; border-radius: 10px;
+    background: var(--panel); border: 1px solid var(--border); box-shadow: var(--shadow);
+    backdrop-filter: blur(8px);
+  }
+  .chip .k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--faint); }
+  .chip .v { font-size: 15px; font-weight: 700; }
+  .spacer { flex: 1; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 8px 12px; border-radius: 10px; cursor: pointer;
+    background: var(--panel); border: 1px solid var(--border); color: var(--text);
+    box-shadow: var(--shadow); backdrop-filter: blur(8px); font-size: 13px;
+  }
+  .btn:hover { border-color: var(--accent); }
+
+  /* ---- sidebar ---- */
+  #sidebar {
+    position: absolute; top: 64px; right: 12px; bottom: 12px; z-index: 1100;
+    width: 340px; max-width: calc(100vw - 24px);
+    display: flex; flex-direction: column;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; box-shadow: var(--shadow); backdrop-filter: blur(10px);
+    overflow: hidden; transition: transform 0.25s ease;
+  }
+  #sidebar.collapsed { transform: translateX(calc(100% + 16px)); }
+  .sb-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 14px; border-bottom: 1px solid var(--border);
+  }
+  .sb-head h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+  .sb-list { overflow-y: auto; padding: 6px; }
+  .hop {
+    display: grid; grid-template-columns: 30px 1fr; gap: 10px;
+    padding: 9px 8px; border-radius: 10px; cursor: pointer; align-items: start;
+    border: 1px solid transparent;
+  }
+  .hop:hover { background: rgba(127, 127, 127, 0.08); border-color: var(--border); }
+  .hop.nogeo { cursor: default; opacity: 0.55; }
+  .hop.nogeo:hover { background: transparent; border-color: transparent; }
+  .hop .num {
+    grid-row: span 2; width: 30px; height: 30px; border-radius: 8px;
+    display: grid; place-items: center; font-weight: 700; font-size: 13px; color: #05070a;
+  }
+  .hop .top { display: flex; align-items: center; gap: 6px; }
+  .hop .tag { font-weight: 600; font-size: 13px; }
+  .hop .host { color: var(--muted); font-size: 12px; word-break: break-all; }
+  .hop .meta { color: var(--faint); font-size: 11px; margin-top: 2px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .hop .lat { margin-top: 5px; display: flex; align-items: center; gap: 8px; }
+  .bar { flex: 1; height: 5px; border-radius: 3px; background: rgba(127, 127, 127, 0.18); overflow: hidden; }
+  .bar > i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, var(--r-home), var(--r-target), var(--r-destination)); }
+  .lat .ms { font-size: 11px; color: var(--muted); min-width: 62px; text-align: right; }
+  .loss-ok { color: var(--r-home); }
+  .loss-bad { color: var(--r-destination); }
+
+  /* ---- legend ---- */
+  #legend {
+    position: absolute; left: 12px; bottom: 12px; z-index: 1100;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 10px 12px; box-shadow: var(--shadow); backdrop-filter: blur(10px);
+    font-size: 12px; max-width: 46vw;
+  }
+  #legend .lg-title { color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; font-size: 10px; margin-bottom: 6px; }
+  #legend .rows { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 14px; }
+  #legend .row { display: flex; align-items: center; gap: 7px; }
+  #legend .sw { width: 10px; height: 10px; border-radius: 50%; box-shadow: 0 0 8px currentColor; }
+
+  /* ---- markers ---- */
+  .pv-marker {
+    width: 26px; height: 26px; border-radius: 50%;
+    display: grid; place-items: center;
+    font-weight: 800; font-size: 12px; color: #05070a;
+    border: 2px solid rgba(255, 255, 255, 0.85);
+    box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.25), 0 0 14px 2px currentColor;
+  }
+  .pv-marker .plus { font-size: 8px; position: absolute; transform: translate(11px, -11px);
+    background: #05070a; color: #fff; border-radius: 6px; padding: 0 3px; box-shadow: none; }
+  .pv-marker.is-dest { animation: pulse 1.8s ease-out infinite; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 currentColor, 0 0 14px 2px currentColor; }
+    70% { box-shadow: 0 0 0 14px rgba(248, 113, 113, 0), 0 0 14px 2px currentColor; }
+    100% { box-shadow: 0 0 0 0 rgba(248, 113, 113, 0), 0 0 14px 2px currentColor; }
+  }
+
+  /* ---- popup ---- */
+  .leaflet-popup-content-wrapper {
+    background: var(--panel-solid); color: var(--text);
+    border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow);
+  }
+  .leaflet-popup-tip { background: var(--panel-solid); border: 1px solid var(--border); }
+  .leaflet-popup-content { margin: 12px 14px; font-size: 13px; }
+  .pop h3 { margin: 0 0 6px; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .pop .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; color: var(--muted); font-size: 12px; }
+  .pop .kv b { color: var(--text); font-weight: 600; }
+  .pop + .pop { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+  .leaflet-container { background: var(--bg); }
+  .leaflet-bar a { background: var(--panel-solid); color: var(--text); border-color: var(--border); }
+  .leaflet-control-attribution { background: var(--panel) !important; color: var(--faint) !important; }
+
+  @media (max-width: 620px) {
+    #sidebar { top: auto; bottom: 12px; right: 12px; left: 12px; width: auto; height: 42vh; }
+    #legend { display: none; }
+    .brand .target { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div id="topbar">
+  <div class="brand">
+    <span class="logo">path<span class="dot">view</span></span>
+    <span class="target">route to <b id="t-target"></b> <span id="t-ip" class="mono"></span></span>
+  </div>
+  <div class="chips" id="chips"></div>
+  <div class="spacer"></div>
+  <button class="btn" id="fitBtn" title="Fit route">⤢ Fit</button>
+  <button class="btn" id="themeBtn" title="Toggle theme">◐ Theme</button>
+  <button class="btn" id="sbBtn" title="Toggle hop list">☰ Hops</button>
+</div>
+
+<aside id="sidebar">
+  <div class="sb-head"><h2>Path · <span id="hopcount"></span> hops</h2></div>
+  <div class="sb-list" id="hoplist"></div>
+</aside>
+
+<div id="legend">
+  <div class="lg-title">Hop role</div>
+  <div class="rows" id="legendRows"></div>
+</div>
+
+<script>
+  const HOPS = __HOPS__;
+  const META = __META__;
+
+  // ---------- helpers ----------
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const dash = (s) => (s == null || s === "" ? "—" : esc(s));
+  const fmtMs = (v) => (v == null ? "—" : v.toFixed(1) + " ms");
+  const ROLE_LABEL = {
+    home: "Home Network", private: "Private / LAN", local_isp: "Local ISP Edge",
+    backbone: "Internet Backbone", exchange: "Internet Exchange",
+    target: "Target Infra", destination: "Destination", unknown: "Unknown",
+  };
+  const roleColor = (role) =>
+    getComputedStyle(document.documentElement).getPropertyValue("--r-" + role).trim() || "#64748b";
+
+  // ---------- base map ----------
+  const TILES = {
+    dark: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+    light: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",
+  };
+  const MAX_ZOOM = 20;   // building level
+  const FOCUS_ZOOM = 16; // "street level" when focusing a single hop
+  const map = L.map("map", { zoomControl: true, worldCopyJump: true, attributionControl: true, maxZoom: MAX_ZOOM })
+    .setView([20, 0], 2);
+  let tileLayer = null;
+  function setTiles(theme) {
+    if (tileLayer) map.removeLayer(tileLayer);
+    tileLayer = L.tileLayer(TILES[theme], {
+      // Native tiles go to z19 everywhere; z20 is upscaled so you can always
+      // zoom in to street/building level without hitting blank tiles.
+      maxZoom: MAX_ZOOM, maxNativeZoom: 19, subdomains: "abcd",
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+    }).addTo(map);
+  }
+
+  // ---------- data prep ----------
+  const geoHops = HOPS.filter((h) => h.lat != null && h.lon != null);
+
+  // Group hops by coordinate so co-located hops share one marker.
+  const groups = new Map();
+  for (const h of geoHops) {
+    const key = h.lat.toFixed(3) + "," + h.lon.toFixed(3);
+    if (!groups.has(key)) groups.set(key, { lat: h.lat, lon: h.lon, hops: [] });
+    groups.get(key).hops.push(h);
+  }
+
+  // ---------- markers ----------
+  const markerByTtl = new Map();
+  for (const g of groups.values()) {
+    const lead = g.hops[0];
+    const role = g.hops.some((h) => h.isDest) ? "destination" : lead.role;
+    const color = roleColor(role);
+    const extra = g.hops.length > 1 ? '<span class="plus">+' + (g.hops.length - 1) + "</span>" : "";
+    const icon = L.divIcon({
+      className: "",
+      iconSize: [26, 26], iconAnchor: [13, 13], popupAnchor: [0, -14],
+      html: '<div class="pv-marker role-' + role + (role === "destination" ? " is-dest" : "") +
+        '" style="background:' + color + ";color:" + color + '"><span style="color:#05070a">' +
+        lead.ttl + "</span>" + extra + "</div>",
+    });
+    const m = L.marker([g.lat, g.lon], { icon }).addTo(map);
+    m.bindPopup(g.hops.map(popupCard).join(""), { minWidth: 240, maxWidth: 300 });
+    for (const h of g.hops) markerByTtl.set(h.ttl, m);
+  }
+
+  function popupCard(h) {
+    const c = roleColor(h.isDest ? "destination" : h.role);
+    const range = (h.rttMin != null && h.rttMax != null) ? h.rttMin.toFixed(1) + "–" + h.rttMax.toFixed(1) + " ms" : "";
+    return (
+      '<div class="pop"><h3><span style="width:9px;height:9px;border-radius:50%;background:' + c +
+      ';display:inline-block;box-shadow:0 0 8px ' + c + '"></span>' + h.emoji + " Hop " + h.ttl +
+      " · " + esc(ROLE_LABEL[h.role] || h.tag) + "</h3>" +
+      '<div class="kv">' +
+      "<span>Host</span><b>" + dash(h.host) + "</b>" +
+      "<span>ASN</span><b>" + dash(h.asn) + (h.org ? " · " + esc(h.org) : "") + "</b>" +
+      "<span>Location</span><b>" + dash(h.location) + "</b>" +
+      "<span>Latency</span><b>" + fmtMs(h.rttAvg) + (range ? ' <span style="color:var(--faint)">(' + range + ")</span>" : "") + "</b>" +
+      "<span>Loss</span><b>" + (h.loss == null ? "—" : h.loss.toFixed(0) + "%") + "</b>" +
+      "</div></div>"
+    );
+  }
+
+  // ---------- animated curved route ----------
+  function curve(a, b, seg) {
+    // Quadratic bezier with a perpendicular bow, sampled to `seg` points.
+    const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const dist = Math.hypot(dx, dy);
+    const bow = Math.min(dist * 0.18, 12);
+    const cx = mx + (-dy / (dist || 1)) * bow;
+    const cy = my + (dx / (dist || 1)) * bow;
+    const pts = [];
+    for (let i = 0; i <= seg; i++) {
+      const t = i / seg, u = 1 - t;
+      pts.push([
+        u * u * a[0] + 2 * u * t * cx + t * t * b[0],
+        u * u * a[1] + 2 * u * t * cy + t * t * b[1],
+      ]);
+    }
+    return pts;
+  }
+
+  let antReq = null;
+  function drawRoute() {
+    const pathPts = geoHops.map((h) => [h.lat, h.lon]);
+    if (pathPts.length < 2) return;
+    let line = [];
+    for (let i = 0; i < pathPts.length - 1; i++) {
+      const c = curve(pathPts[i], pathPts[i + 1], 24);
+      line = line.concat(i === 0 ? c : c.slice(1));
+    }
+    // Glow underlay + animated dashed overlay.
+    L.polyline(line, { color: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(), weight: 6, opacity: 0.14 }).addTo(map);
+    const ant = L.polyline(line, { color: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(), weight: 2.5, opacity: 0.95 }).addTo(map);
+
+    const el = ant.getElement();
+    if (el) {
+      let off = 0;
+      const step = () => {
+        off = (off - 0.6) % 1000;
+        el.style.strokeDasharray = "2 10";
+        el.style.strokeLinecap = "round";
+        el.style.strokeDashoffset = off;
+        antReq = requestAnimationFrame(step);
+      };
+      if (antReq) cancelAnimationFrame(antReq);
+      step();
+    }
+  }
+
+  // ---------- sidebar ----------
+  const hoplist = document.getElementById("hoplist");
+  const maxRtt = Math.max(1, ...HOPS.map((h) => (h.rttAvg == null ? 0 : h.rttAvg)));
+  for (const h of HOPS) {
+    const hasGeo = h.lat != null && h.lon != null;
+    const color = roleColor(h.isDest ? "destination" : h.role);
+    const row = document.createElement("div");
+    row.className = "hop" + (hasGeo ? "" : " nogeo");
+    const pct = h.rttAvg == null ? 0 : Math.max(4, (h.rttAvg / maxRtt) * 100);
+    const range = (h.rttMin != null && h.rttMax != null) ? " (" + h.rttMin.toFixed(0) + "–" + h.rttMax.toFixed(0) + ")" : "";
+    row.innerHTML =
+      '<div class="num" style="background:' + color + '">' + h.ttl + "</div>" +
+      '<div><div class="top"><span class="tag">' + h.emoji + " " + esc(ROLE_LABEL[h.role] || h.tag) + "</span></div>" +
+      '<div class="host mono">' + dash(h.host) + "</div>" +
+      '<div class="meta"><span>' + dash(h.asn) + "</span><span>" + dash(h.org) + "</span><span>" + dash(h.location) + (hasGeo ? "" : " · no location") + "</span></div>" +
+      '<div class="lat"><span class="bar"><i style="width:' + pct + '%"></i></span>' +
+      '<span class="ms mono">' + fmtMs(h.rttAvg) + '</span></div></div>';
+    if (hasGeo) {
+      row.addEventListener("click", () => {
+        const m = markerByTtl.get(h.ttl);
+        if (m) { map.flyTo([h.lat, h.lon], Math.max(map.getZoom(), FOCUS_ZOOM), { duration: 0.8 }); m.openPopup(); }
+      });
+    }
+    hoplist.appendChild(row);
+  }
+
+  // ---------- chips / topbar ----------
+  document.getElementById("t-target").textContent = META.target || "";
+  document.getElementById("t-ip").textContent = META.targetIp ? "(" + META.targetIp + ")" : "";
+  document.getElementById("hopcount").textContent = META.hops;
+  const chips = [
+    ["hops", META.hops],
+    ["mapped", META.geoHops],
+    ["latency", META.totalMs == null ? "—" : META.totalMs.toFixed(1) + " ms"],
+  ];
+  document.getElementById("chips").innerHTML = chips
+    .map((c) => '<div class="chip"><span class="k">' + c[0] + '</span><span class="v mono">' + esc(c[1]) + "</span></div>")
+    .join("");
+
+  // ---------- legend ----------
+  const usedRoles = [...new Set(HOPS.map((h) => (h.isDest ? "destination" : h.role)))];
+  document.getElementById("legendRows").innerHTML = usedRoles
+    .map((r) => '<div class="row" style="color:' + roleColor(r) + '"><span class="sw"></span><span style="color:var(--text)">' + (ROLE_LABEL[r] || r) + "</span></div>")
+    .join("");
+
+  // ---------- controls ----------
+  function fitRoute() {
+    if (geoHops.length === 1) { map.setView([geoHops[0].lat, geoHops[0].lon], 6); return; }
+    if (geoHops.length >= 2) map.fitBounds(L.latLngBounds(geoHops.map((h) => [h.lat, h.lon])).pad(0.25));
+  }
+  document.getElementById("fitBtn").addEventListener("click", fitRoute);
+  document.getElementById("sbBtn").addEventListener("click", () =>
+    document.getElementById("sidebar").classList.toggle("collapsed"));
+  document.getElementById("themeBtn").addEventListener("click", () => {
+    const cur = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+    const next = cur === "light" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", next);
+    setTiles(next);
+  });
+
+  // ---------- boot ----------
+  const initial = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", initial);
+  setTiles(initial);
+  drawRoute();
+  fitRoute();
+</script>
+</body>
+</html>

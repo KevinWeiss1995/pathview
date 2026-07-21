@@ -1,0 +1,128 @@
+name: release
+
+# Cut a release by pushing a semver tag:
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# Builds native packages (.deb, .rpm) and portable binary tarballs for each
+# arch, a SHA256SUMS file, and attaches them to a GitHub Release. It also prints
+# the checksum of the GitHub source archive, which is what the Homebrew formula
+# needs in its `sha256` field.
+#
+# Each architecture is built NATIVELY (amd64 on ubuntu-24.04, arm64 on
+# ubuntu-24.04-arm) rather than cross-compiled, so `strip`, dpkg-shlibdeps
+# ($auto deps), and rpm packaging all just work. GitHub-hosted arm64 Linux
+# runners are free for public repositories.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install packaging tools
+        run: cargo install cargo-deb cargo-generate-rpm --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Build .deb
+        run: cargo deb --no-build
+
+      - name: Build .rpm
+        run: cargo generate-rpm
+
+      - name: Stage artifacts
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          # Locate outputs regardless of flat vs. target-nested layout.
+          find target -path '*/debian/*.deb'        -exec cp {} dist/ \;
+          find target -path '*/generate-rpm/*.rpm'  -exec cp {} dist/ \;
+          tar czf "dist/pathview-${ver}-linux-${{ matrix.arch }}.tar.gz" -C target/release pathview
+          # Checksum only the real artifacts (never the manifest itself).
+          ( cd dist && sha256sum *.tar.gz *.deb *.rpm > "SHA256SUMS-linux-${{ matrix.arch }}.txt" )
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-${{ matrix.arch }}
+          path: dist/*
+
+  macos:
+    name: macos ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14      # Apple silicon
+            arch: arm64
+          - runner: macos-13      # Intel
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked
+      - name: Stage
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          tar czf "dist/pathview-${ver}-macos-${{ matrix.arch }}.tar.gz" -C target/release pathview
+          ( cd dist && shasum -a 256 *.tar.gz > "SHA256SUMS-macos-${{ matrix.arch }}.txt" )
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-${{ matrix.arch }}
+          path: dist/*
+
+  publish:
+    needs: [linux, macos]
+    runs-on: ubuntu-24.04
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: staged
+      - name: Collect
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find staged -type f -exec cp {} dist/ \;
+          ( cd dist && cat SHA256SUMS-*.txt > SHA256SUMS && rm -f SHA256SUMS-*.txt )
+          ls -l dist
+
+      - name: Homebrew source checksum
+        run: |
+          set -euo pipefail
+          url="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz"
+          sha=$(curl -fsSL "$url" | sha256sum | awk '{print $1}')
+          {
+            echo "### Homebrew formula update"
+            echo '```ruby'
+            echo "  url \"$url\""
+            echo "  sha256 \"$sha\""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

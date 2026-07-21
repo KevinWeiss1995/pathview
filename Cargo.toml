@@ -1,0 +1,95 @@
+[package]
+name = "pathview"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "A modern, fast, beautiful traceroute replacement with human-readable path tagging and an opt-in interactive map."
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+authors = ["Kweiss <kjweiss1995@gmail.com>"]
+homepage = "https://github.com/KevinWeiss1995/pathview"
+repository = "https://github.com/KevinWeiss1995/pathview"
+documentation = "https://github.com/KevinWeiss1995/pathview"
+keywords = ["traceroute", "networking", "cli", "tui", "icmp"]
+categories = ["command-line-utilities", "network-programming"]
+exclude = ["/.github", "/packaging", "/debian", "/dist"]
+
+[[bin]]
+name = "pathview"
+path = "src/main.rs"
+
+# ---------------------------------------------------------------------------
+# Binary Debian package, built with `cargo deb` (from the `cargo-deb` crate).
+# Produces target/debian/pathview_<ver>_<arch>.deb from the compiled binary.
+# ---------------------------------------------------------------------------
+[package.metadata.deb]
+maintainer = "Kweiss <kjweiss1995@gmail.com>"
+copyright = "2026, Kweiss <kjweiss1995@gmail.com>"
+license-file = ["LICENSE-MIT", "0"]
+section = "net"
+priority = "optional"
+depends = "$auto"
+extended-description = """\
+pathview is a modern traceroute replacement: a concurrent Tokio engine maps the \
+whole path in a fraction of a second, hops are tagged into a human-readable \
+journey (Home -> ISP -> Backbone -> Target), and each hop is enriched with GeoIP, \
+ASN, and ISP data. An opt-in --map flag renders an interactive Leaflet route map, \
+opening a browser locally or saving the file over SSH."""
+assets = [
+    ["target/release/pathview", "usr/bin/", "755"],
+    ["docs/pathview.1", "usr/share/man/man1/", "644"],
+    ["LICENSE-MIT", "usr/share/doc/pathview/LICENSE-MIT", "644"],
+    ["LICENSE-APACHE", "usr/share/doc/pathview/LICENSE-APACHE", "644"],
+    ["README.md", "usr/share/doc/pathview/README.md", "644"],
+]
+
+# ---------------------------------------------------------------------------
+# Binary RPM package, built with `cargo generate-rpm` (from `cargo-generate-rpm`).
+# Produces target/generate-rpm/pathview-<ver>-1.<arch>.rpm from the binary.
+# ---------------------------------------------------------------------------
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/pathview", dest = "/usr/bin/pathview", mode = "755" },
+    { source = "docs/pathview.1", dest = "/usr/share/man/man1/pathview.1", mode = "644", doc = true },
+    { source = "LICENSE-MIT", dest = "/usr/share/licenses/pathview/LICENSE-MIT", mode = "644", doc = true },
+    { source = "LICENSE-APACHE", dest = "/usr/share/licenses/pathview/LICENSE-APACHE", mode = "644", doc = true },
+    { source = "README.md", dest = "/usr/share/doc/pathview/README.md", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+glibc = "*"
+
+[dependencies]
+# ---- Async runtime & sockets --------------------------------------------
+tokio = { version = "1.37", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
+socket2 = { version = "0.5", features = ["all"] }
+libc = "0.2"
+
+# ---- CLI ----------------------------------------------------------------
+clap = { version = "4.5", features = ["derive"] }
+
+# ---- Errors & logging ---------------------------------------------------
+anyhow = "1.0"
+thiserror = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# ---- Enrichment (GeoIP / ASN / ISP) -------------------------------------
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# ---- Terminal UI --------------------------------------------------------
+ratatui = "0.26"
+crossterm = { version = "0.27", features = ["event-stream"] }
+
+# ---- Map / browser ------------------------------------------------------
+open = "5.1"
+dirs = "5.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
