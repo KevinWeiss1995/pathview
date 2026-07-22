@@ -26,7 +26,11 @@ _pathview() {
 '--map-mode=[Force map behavior instead of auto-detecting SSH/headless]:MAP_MODE:(auto open save)' \
 '--map-out=[Where to write the generated map]:MAP_OUT:_default' \
 '--plain[Disable the live TUI and stream plain lines instead (great for pipes, dumb terminals, or CI logs). Auto-enabled when stdout is not a TTY]' \
-'--no-enrich[Skip GeoIP/ASN enrichment entirely (fully offline, no outbound calls)]' \
+'--no-enrich[Skip ALL enrichment — GeoIP/ASN, reverse DNS, and NetBox (fully offline, no outbound calls of any kind)]' \
+'--no-ptr[Skip reverse-DNS (PTR) lookups only]' \
+'--netbox[Enable NetBox IPAM/DCIM enrichment (device / role / site per hop). OFF by default. Requires credentials via NETBOX_URL + NETBOX_TOKEN (environment) or ~/.config/pathview/config.toml]' \
+'--pin[Pin this trace as the drift baseline for the target\: future traces report route/latency changes against it]' \
+'--init-config[Write a commented config template to ~/.config/pathview/config.toml (for NetBox credentials and DNS options), then exit]' \
 '--map[Generate an interactive Leaflet map of the route on completion]' \
 '-h[Print help (see more with '\''--help'\'')]' \
 '--help[Print help (see more with '\''--help'\'')]' \

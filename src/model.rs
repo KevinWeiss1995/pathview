@@ -58,6 +58,49 @@ impl GeoInfo {
     }
 }
 
+/// IPAM/DCIM (NetBox) enrichment for a single IP. Everything optional: this
+/// fills in progressively and degrades to nothing when NetBox is absent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NetInfo {
+    pub device: Option<String>,      // "dc1-spine-01"
+    pub role: Option<String>,        // "Spine Switch"
+    pub site: Option<String>,        // "DC1 Ashburn"
+    pub rack: Option<String>,        // "R204"
+    pub position: Option<u16>,       // rack unit
+    pub interface: Option<String>,   // "Ethernet1/54"
+    pub device_type: Option<String>, // "Juniper MX204"
+    pub serial: Option<String>,
+    pub status: Option<String>,      // "active", "planned", ...
+    pub tenant: Option<String>,
+    pub dns_name: Option<String>,    // NetBox-recorded DNS name for the IP
+    pub description: Option<String>,
+    pub prefix: Option<String>,      // longest containing prefix, e.g. "10.20.0.0/16"
+    pub prefix_role: Option<String>, // that prefix's role, e.g. "Fabric underlay"
+    pub site_lat: Option<f64>,       // site coordinates (lets private DC hops map)
+    pub site_lon: Option<f64>,
+    pub url: Option<String>,         // deep link into the NetBox web UI
+}
+
+impl NetInfo {
+    /// "Managed" = provably yours: a documented device, or inside a
+    /// documented prefix. This is the DC-vs-WAN boundary — NetBox membership
+    /// itself, no extra configuration.
+    pub fn is_managed(&self) -> bool {
+        self.device.is_some() || self.prefix.is_some()
+    }
+
+    /// Primary-view badge: "Role · Site" with sensible fallbacks.
+    pub fn role_site_label(&self) -> Option<String> {
+        let role = self.role.clone().or_else(|| self.prefix_role.clone());
+        let parts: Vec<String> = [role, self.site.clone()].into_iter().flatten().collect();
+        if !parts.is_empty() {
+            Some(parts.join(" · "))
+        } else {
+            self.prefix.clone()
+        }
+    }
+}
+
 /// Human-facing classification of a hop's role in the path. This is the
 /// "for normies" translation layer — dense IPs become a story.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -68,6 +111,8 @@ pub enum HopTag {
     Home,
     /// Private hop that isn't the very first (double-NAT, CGNAT edge).
     Private,
+    /// Documented in the org's IPAM/DCIM (NetBox) — your own infrastructure.
+    Managed,
     /// First public router — your ISP's edge.
     LocalIsp,
     /// Long-haul transit between networks.
@@ -86,6 +131,7 @@ impl HopTag {
             HopTag::Unknown => "❓",
             HopTag::Home => "🏠",
             HopTag::Private => "🔒",
+            HopTag::Managed => "🏭",
             HopTag::LocalIsp => "🏢",
             HopTag::Backbone => "🛰",
             HopTag::Exchange => "🌐",
@@ -99,6 +145,7 @@ impl HopTag {
             HopTag::Unknown => "Unknown",
             HopTag::Home => "Home Network",
             HopTag::Private => "Private / LAN",
+            HopTag::Managed => "Your Infrastructure",
             HopTag::LocalIsp => "Local ISP Edge",
             HopTag::Backbone => "Internet Backbone",
             HopTag::Exchange => "Internet Exchange",
@@ -118,6 +165,7 @@ impl HopTag {
             HopTag::Unknown => "unknown",
             HopTag::Home => "home",
             HopTag::Private => "private",
+            HopTag::Managed => "managed",
             HopTag::LocalIsp => "local_isp",
             HopTag::Backbone => "backbone",
             HopTag::Exchange => "exchange",
@@ -142,8 +190,13 @@ pub struct Hop {
     /// Probes answered.
     pub recv: u32,
     pub geo: GeoInfo,
-    /// True while an enrichment request is in flight.
+    /// IPAM/DCIM enrichment (NetBox), when the org has it configured.
+    pub net: Option<NetInfo>,
+    /// Per-source in-flight flags: lets the UI show progress and lets plain
+    /// mode know when the summary is as enriched as it's going to get.
     pub geo_pending: bool,
+    pub ptr_pending: bool,
+    pub net_pending: bool,
     pub tag: HopTag,
 }
 
@@ -205,6 +258,20 @@ impl Hop {
             "* * *".to_string()
         }
     }
+
+    /// The best human name we have, canonical-first: NetBox device name
+    /// (the org's source of truth) → PTR hostname → IP → `* * *`.
+    pub fn primary_name(&self) -> String {
+        if let Some(d) = self.net.as_ref().and_then(|n| n.device.clone()) {
+            return d;
+        }
+        self.display_host()
+    }
+
+    /// Any enrichment still in flight for this hop?
+    pub fn pending(&self) -> bool {
+        self.geo_pending || self.ptr_pending || self.net_pending
+    }
 }
 
 /// Messages flowing from the async workers into the single UI/state owner.
@@ -218,8 +285,12 @@ pub enum Event {
     Sent { ttl: u8 },
     /// A reply came back.
     Reply(ProbeResult),
-    /// Enrichment finished for an IP.
-    Geo { ip: IpAddr, geo: GeoInfo, hostname: Option<String> },
+    /// GeoIP/ASN enrichment finished for an IP.
+    Geo { ip: IpAddr, geo: GeoInfo },
+    /// Reverse-DNS finished for an IP (`None` = no PTR record).
+    Ptr { ip: IpAddr, hostname: Option<String> },
+    /// NetBox lookup finished for an IP (`None` = not documented there).
+    Net { ip: IpAddr, net: Option<NetInfo> },
     /// The engine has stopped probing (destination reached or timed out).
     Finished,
     /// Non-fatal problem worth surfacing.

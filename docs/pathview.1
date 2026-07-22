@@ -62,7 +62,34 @@ Disable the live TUI and stream plain lines instead. Automatically enabled when
 standard output is not a terminal.
 .TP
 .B \-\-no\-enrich
-Skip all GeoIP/ASN enrichment; make no outbound network calls.
+Skip ALL enrichment (GeoIP/ASN, reverse DNS, NetBox); make no outbound
+network calls of any kind.
+.TP
+.B \-\-no\-ptr
+Skip reverse\-DNS (PTR) lookups only. PTR resolution uses the system
+resolver, so /etc/hosts, corporate DNS, and VPN split\-DNS all apply.
+.TP
+.B \-\-netbox
+Enable NetBox IPAM/DCIM enrichment (device / role / site per hop).
+.B Off by default.
+Requires credentials via
+.B NETBOX_URL
+and
+.B NETBOX_TOKEN
+(environment) or the config file. Without this flag, NetBox is never
+contacted and the trace behaves like a normal one.
+.TP
+.B \-\-pin
+Pin this trace as the drift baseline for the target. Future traces to the
+same target report route changes and end\-to\-end latency regressions
+against it. Without a pinned baseline, each trace is compared against the
+previous one; a notice appears only when something changed.
+.TP
+.B \-\-init\-config
+Write a commented configuration template to
+.I ~/.config/pathview/config.toml
+(NetBox credentials, DNS options) and exit. Never overwrites an existing
+file.
 .TP
 .B \-\-map
 After the trace, generate a standalone interactive Leaflet map of the route.
@@ -98,7 +125,35 @@ Trace and open an interactive route map (auto local/remote behavior).
 .TP
 .B pathview example.com \-\-no\-enrich
 Path only, with zero outbound calls.
+.SH NETBOX ENRICHMENT
+NetBox enrichment is
+.B off by default
+and is enabled only by the
+.B \-\-netbox
+flag, which additionally requires credentials via
+.B NETBOX_URL
+and
+.B NETBOX_TOKEN
+or the config file. When enabled, every hop is looked up in IPAM/DCIM. Hops documented
+there are tagged
+.RB \(lq "Your Infrastructure" \(rq
+and show device name, role, and site in the primary view, with rack/RU,
+interface, model, serial, prefix, and a NetBox deep link in the detail
+drawer (press
+.B d
+in the TUI). Lookups are asynchronous, cached with TTLs, capped at four
+concurrent requests, and every failure degrades silently to the plain
+trace — an unreachable or unauthenticated NetBox never blocks or warns.
 .SH ENVIRONMENT
+.TP
+.B NETBOX_URL ", " NETBOX_API
+Base URL of the NetBox instance (either name is accepted).
+.TP
+.B NETBOX_TOKEN
+NetBox API token.
+.TP
+.B NETBOX_INSECURE
+Set to 1 to skip TLS verification (internal CAs / self\-signed certs).
 .TP
 .B RUST_LOG
 Controls diagnostic logging verbosity (written to standard error). Default:
@@ -116,8 +171,14 @@ Returns 0 on success and non\-zero if the target cannot be resolved or a socket
 cannot be opened.
 .SH FILES
 .TP
-.I ~/.cache/pathview/geo.json
-On\-disk memo cache of GeoIP/ASN lookups.
+.I ~/.config/pathview/config.toml
+Optional configuration (NetBox credentials, DNS options).
+.TP
+.I ~/.cache/pathview/geo.json ", " ptr.json ", " netbox.json
+On\-disk TTL caches for GeoIP/ASN, reverse\-DNS, and NetBox lookups.
+.TP
+.I ~/.local/share/pathview/paths/
+Per\-target path history and pinned baselines for drift detection.
 .SH SEE ALSO
 .BR traceroute (8),
 .BR mtr (8),

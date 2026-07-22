@@ -17,12 +17,17 @@
 //! consumer/owner of state. This keeps the render path lock-free and the data
 //! flow easy to reason about.
 
+mod cache;
 mod classify;
 mod cli;
+mod config;
 mod engine;
 mod enrich;
+mod history;
 mod map;
 mod model;
+mod netbox;
+mod ptr;
 mod state;
 mod ui;
 
@@ -32,7 +37,7 @@ use clap::Parser;
 use tokio::sync::mpsc;
 
 use cli::Cli;
-use enrich::Enricher;
+use enrich::Enrichment;
 use state::TraceState;
 
 #[tokio::main]
@@ -44,6 +49,18 @@ async fn main() -> anyhow::Result<()> {
     if let Some(shell) = cli.completions {
         use clap::CommandFactory;
         clap_complete::generate(shell, &mut Cli::command(), "pathview", &mut std::io::stdout());
+        return Ok(());
+    }
+
+    // `--init-config` writes the commented template and exits.
+    if cli.init_config {
+        let (path, created) = config::write_template()?;
+        if created {
+            println!("✔ Wrote {}", path.display());
+            println!("  Edit it to add your NetBox URL + token; enrichment activates automatically.");
+        } else {
+            println!("Config already exists at {} — left untouched.", path.display());
+        }
         return Ok(());
     }
 
@@ -69,22 +86,32 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    let enricher = if cli.no_enrich { None } else { Some(Enricher::new()) };
+    // Layered config (file ← env) feeds the enrichment stack: GeoIP + PTR by
+    // default, NetBox the moment credentials are discoverable.
+    let cfg = config::load();
+    // Clear feedback when --netbox is requested but not configured — the flag
+    // should never silently do nothing.
+    if cli.netbox && !cli.no_enrich && cfg.netbox.is_none() {
+        eprintln!(
+            "⚠  --netbox: no credentials found. Set NETBOX_URL + NETBOX_TOKEN, or run \
+             `pathview --init-config`. Continuing without NetBox."
+        );
+    }
+    let enrichment = Enrichment::build(&cli, &cfg);
 
-    let state = TraceState::new(target.clone(), target_ip, cli.max_hops);
+    let mut state = TraceState::new(target.clone(), target_ip, cli.max_hops);
+    state.pin = cli.pin;
 
     // The UI loop keeps `tx` to spawn enrichment, so it drives its own exit
     // off the engine's `Event::Finished` rather than channel closure.
     let use_tui = ui::should_use_tui(cli.plain);
     let final_state: TraceState = if use_tui {
-        ui::run_tui(state, rx, tx, enricher.clone()).await?
+        ui::run_tui(state, rx, tx, enrichment.clone()).await?
     } else {
-        ui::run_plain(state, rx, tx, enricher.clone()).await?
+        ui::run_plain(state, rx, tx, enrichment.clone()).await?
     };
 
-    if let Some(enr) = &enricher {
-        enr.flush().await;
-    }
+    enrichment.flush().await;
 
     // Post-run: interactive map, environment-aware.
     if cli.map {

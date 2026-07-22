@@ -83,8 +83,80 @@ pathview example.com --no-enrich    # zero outbound calls, path only
 
 The live TUI **holds the final view** when the trace completes (like `mtr`/`htop`)
 so a fast trace doesn't just flash past — press **`q`** (or Esc / Ctrl-C) to quit,
-and a clean static summary is left behind in your scrollback. Piped or non-TTY
-output automatically falls back to the plain streaming renderer.
+and a clean static summary is left behind in your scrollback. Use **↑/↓** to
+select a hop and **`d`** to open its detail drawer. Piped or non-TTY output
+automatically falls back to the plain streaming renderer.
+
+## Enrichment: what is on by default, and what is not
+
+Everything below is asynchronous — probes are never delayed, raw IPs render
+instantly, names and metadata fade in as lookups return, and every failure
+degrades silently to a plain trace. What differs is **what runs without you
+asking**:
+
+| Source | Default | How to control |
+|--------|---------|----------------|
+| GeoIP / ASN / ISP | **ON** | `--no-enrich` turns off all enrichment |
+| Reverse DNS (PTR) | **ON** | `--no-ptr` to disable |
+| **NetBox (IPAM/DCIM)** | **OFF** | **`--netbox` to enable** (also needs credentials) |
+
+### Reverse DNS (on by default)
+
+PTR lookups use the **system resolver** (`getnameinfo`), so `/etc/hosts`,
+corporate DNS, and — critically — **VPN split-DNS on macOS** all just work.
+Router names like `be-4112-pe12.ashburn.va.ibone.comcast.net` appear inline.
+Disable with `--no-ptr`.
+
+### NetBox (off by default — opt in with `--netbox`)
+
+NetBox enrichment does **nothing** unless you pass **`--netbox`** *and* provide
+credentials. There is no auto-activation. Two steps, once:
+
+```bash
+# 1. Give pathview your NetBox URL + token (either method):
+export NETBOX_URL=https://netbox.corp.example
+export NETBOX_TOKEN=xxxxxxxx
+#    …or persist them in a file:  pathview --init-config
+#      then edit ~/.config/pathview/config.toml
+
+# 2. Ask for NetBox enrichment on a trace, with the flag:
+pathview --netbox app-db01.dc2.corp
+```
+
+Without `--netbox`, pathview behaves exactly like a normal trace — NetBox is
+never contacted. With `--netbox` but no credentials, it prints one line saying
+so and continues without it.
+
+When active, hops documented in NetBox become **🏭 Your Infrastructure**: the
+primary view shows the *device name* and a `Role · Site` badge (micro-context),
+while WAN hops keep ASN/org/geo (macro-context). Heavy metadata — rack/RU,
+interface, model, serial, prefix, tenant, a NetBox deep link — stays behind
+progressive disclosure: the TUI detail drawer (`d`) and map popups. On the
+`--map` view, private DC hops with no GeoIP are plotted at their NetBox site
+coordinates, so the path starts in your datacenter.
+
+Protection built in: per-source TTL disk caches (positive *and* negative), a
+4-request concurrency cap toward NetBox, hard per-call timeouts, and zero UI
+noise on any failure.
+
+**Opt-out summary:** `--no-ptr` (reverse DNS off), `--netbox` (NetBox on),
+`--no-enrich` (everything off — fully offline, zero outbound calls).
+
+## Path memory & drift detection
+
+Every finished trace is recorded per target. The next trace auto-compares
+against your **pinned baseline** (`--pin`) or the previous run, and shows one
+amber line *only when something changed*:
+
+```
+⚠ path changed vs baseline (2d ago): hop 5 was dc1-spine-02, now dc1-spine-03
+⚠ latency drift vs previous trace (1h ago): end-to-end 30ms → 137ms (+108ms)
+```
+
+Route changes and e2e regressions (≥15 ms and ≥25 %) are flagged; flaky silent
+hops and improvements stay quiet. With NetBox active, drift messages speak in
+device names. Per-hop deltas appear in the detail drawer. History lives in
+`~/.local/share/pathview/paths/`.
 
 ## Privileges
 
@@ -172,7 +244,12 @@ Modules:
 | File | Responsibility |
 |------|----------------|
 | `engine.rs` | Concurrent ICMP engine: build/parse packets, fire probes, match replies |
-| `enrich.rs` | Async GeoIP/ASN/ISP lookups with an on-disk memo cache |
+| `enrich.rs` | GeoIP lookups + the enrichment orchestrator (geo/PTR/NetBox fan-out) |
+| `ptr.rs` | Reverse-DNS via the system resolver (timeout-wrapped, TTL-cached) |
+| `netbox.rs` | NetBox IPAM/DCIM client: device/site/prefix lookups, semaphore + cache |
+| `history.rs` | Path memory & drift detection (baselines, route/latency diff) |
+| `config.rs` | Layered config: defaults ← config.toml ← environment |
+| `cache.rs` | Shared TTL'd disk cache with negative caching |
 | `classify.rs` | Turns raw hops into the human story (Home → ISP → IX → Target) |
 | `state.rs` | The single source of truth + the event reducer |
 | `ui.rs` | Live `ratatui` dashboard **and** the headless-safe plain renderer |

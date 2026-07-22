@@ -23,7 +23,7 @@ _pathview() {
 
     case "${cmd}" in
         pathview)
-            opts="-m -q -w -h -V --completions --max-hops --probes --probe-timeout-ms --overall-timeout-ms --plain --no-enrich --map --map-mode --map-out --help --version"
+            opts="-m -q -w -h -V --completions --max-hops --probes --probe-timeout-ms --overall-timeout-ms --plain --no-enrich --no-ptr --netbox --pin --init-config --map --map-mode --map-out --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

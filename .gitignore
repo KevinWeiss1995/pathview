@@ -18,3 +18,5 @@
 # Editor/OS cruft
 **/*.rs.bk
 .DS_Store
+# Local clone of the Homebrew tap (its own repo, not part of pathview)
+/homebrew-tap/

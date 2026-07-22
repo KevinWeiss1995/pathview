@@ -20,6 +20,7 @@
     --shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
     --r-home: #34d399;
     --r-private: #6ee7b7;
+    --r-managed: #2dd4bf;
     --r-local_isp: #38bdf8;
     --r-backbone: #818cf8;
     --r-exchange: #c084fc;
@@ -206,7 +207,8 @@
   const dash = (s) => (s == null || s === "" ? "—" : esc(s));
   const fmtMs = (v) => (v == null ? "—" : v.toFixed(1) + " ms");
   const ROLE_LABEL = {
-    home: "Home Network", private: "Private / LAN", local_isp: "Local ISP Edge",
+    home: "Home Network", private: "Private / LAN", managed: "Your Infra",
+    local_isp: "Local ISP Edge",
     backbone: "Internet Backbone", exchange: "Internet Exchange",
     target: "Target Infra", destination: "Destination", unknown: "Unknown",
   };
@@ -266,16 +268,26 @@
   function popupCard(h) {
     const c = roleColor(h.isDest ? "destination" : h.role);
     const range = (h.rttMin != null && h.rttMax != null) ? h.rttMin.toFixed(1) + "–" + h.rttMax.toFixed(1) + " ms" : "";
+    // Micro-context rows appear only for NetBox-managed hops — progressive
+    // disclosure keeps unmanaged popups exactly as lean as before.
+    const nb =
+      (h.device ? "<span>Device</span><b>" + dash(h.device) + "</b>" : "") +
+      (h.nbRole || h.site ? "<span>Role</span><b>" + dash([h.nbRole, h.site].filter(Boolean).join(" · ")) + "</b>" : "") +
+      (h.rack ? "<span>Rack</span><b>" + dash(h.rack + (h.rackU != null ? " · U" + h.rackU : "")) + "</b>" : "") +
+      (h.iface ? "<span>Iface</span><b>" + dash(h.iface) + "</b>" : "") +
+      (h.deviceType ? "<span>Model</span><b>" + dash(h.deviceType) + "</b>" : "");
     return (
       '<div class="pop"><h3><span style="width:9px;height:9px;border-radius:50%;background:' + c +
       ';display:inline-block;box-shadow:0 0 8px ' + c + '"></span>' + h.emoji + " Hop " + h.ttl +
       " · " + esc(ROLE_LABEL[h.role] || h.tag) + "</h3>" +
       '<div class="kv">' +
       "<span>Host</span><b>" + dash(h.host) + "</b>" +
+      nb +
       "<span>ASN</span><b>" + dash(h.asn) + (h.org ? " · " + esc(h.org) : "") + "</b>" +
       "<span>Location</span><b>" + dash(h.location) + "</b>" +
       "<span>Latency</span><b>" + fmtMs(h.rttAvg) + (range ? ' <span style="color:var(--faint)">(' + range + ")</span>" : "") + "</b>" +
       "<span>Loss</span><b>" + (h.loss == null ? "—" : h.loss.toFixed(0) + "%") + "</b>" +
+      (h.nbUrl ? '<span>NetBox</span><b><a href="' + esc(h.nbUrl) + '" target="_blank" rel="noopener" style="color:var(--accent)">open ↗</a></b>' : "") +
       "</div></div>"
     );
   }
@@ -338,11 +350,19 @@
     row.className = "hop" + (hasGeo ? "" : " nogeo");
     const pct = h.rttAvg == null ? 0 : Math.max(4, (h.rttAvg / maxRtt) * 100);
     const range = (h.rttMin != null && h.rttMax != null) ? " (" + h.rttMin.toFixed(0) + "–" + h.rttMax.toFixed(0) + ")" : "";
+    // Managed hops show DC micro-context in the meta line; WAN hops keep
+    // their macro-context (ASN / org / city). Same row shape either way.
+    const meta = h.device
+      ? [h.nbRole, h.site, h.rack ? h.rack + (h.rackU != null ? " · U" + h.rackU : "") : ""]
+      : [h.asn, h.org, h.location];
+    const metaHtml = meta
+      .map((m, i) => "<span>" + dash(m) + (i === 2 && !hasGeo ? " · no location" : "") + "</span>")
+      .join("");
     row.innerHTML =
       '<div class="num" style="background:' + color + '">' + h.ttl + "</div>" +
       '<div><div class="top"><span class="tag">' + h.emoji + " " + esc(ROLE_LABEL[h.role] || h.tag) + "</span></div>" +
       '<div class="host mono">' + dash(h.host) + "</div>" +
-      '<div class="meta"><span>' + dash(h.asn) + "</span><span>" + dash(h.org) + "</span><span>" + dash(h.location) + (hasGeo ? "" : " · no location") + "</span></div>" +
+      '<div class="meta">' + metaHtml + "</div>" +
       '<div class="lat"><span class="bar"><i style="width:' + pct + '%"></i></span>' +
       '<span class="ms mono">' + fmtMs(h.rttAvg) + '</span></div></div>';
     if (hasGeo) {

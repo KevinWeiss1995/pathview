@@ -18,11 +18,11 @@ use crossterm::event::{Event as CtEvent, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{execute, event};
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table};
+use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
 use tokio::sync::mpsc;
 use tokio::time::{interval, MissedTickBehavior};
 
-use crate::enrich::Enricher;
+use crate::enrich::Enrichment;
 use crate::model::{Event, Hop, HopTag};
 use crate::state::TraceState;
 
@@ -40,24 +40,27 @@ pub fn should_use_tui(force_plain: bool) -> bool {
 // Shared event core
 // ---------------------------------------------------------------------------
 
-/// Apply one event and, if it revealed a new IP, spawn its enrichment.
+/// Apply one event; if it revealed a new IP, fan out enrichment; if it ended
+/// the trace, run the drift compare/record hook.
 fn process_event(
     ev: Event,
     state: &mut TraceState,
     tx: &mpsc::Sender<Event>,
-    enricher: &Option<Enricher>,
+    enr: &Enrichment,
 ) -> bool {
     let outcome = state.apply(ev);
-    if let (Some(ip), Some(enr)) = (outcome.new_ip, enricher) {
-        // Mark in-flight so the UI can show a spinner and we don't double-fetch.
-        for hop in state.hops.iter_mut() {
-            if hop.addr == Some(ip) {
-                hop.geo_pending = true;
-            }
+    if let Some(ip) = outcome.new_ip {
+        // Mark in-flight per enabled source so the UI can show progress and
+        // plain mode knows when the summary is fully enriched.
+        for hop in state.hops.iter_mut().filter(|h| h.addr == Some(ip)) {
+            hop.geo_pending = enr.geo.is_some();
+            hop.ptr_pending = enr.ptr.is_some();
+            hop.net_pending = enr.netbox.is_some();
         }
-        let enr = enr.clone();
-        let tx = tx.clone();
-        tokio::spawn(async move { enr.enrich(ip, tx).await });
+        enr.spawn_for_ip(ip, tx);
+    }
+    if outcome.finished {
+        crate::history::on_finished(state);
     }
     outcome.finished
 }
@@ -66,11 +69,31 @@ fn process_event(
 // Rich TUI
 // ---------------------------------------------------------------------------
 
+/// Interactive view state: row selection + the progressive-disclosure drawer.
+/// Defaults keep the primary view untouched — no selection, no drawer — so
+/// the zero-noise baseline is exactly what it was before.
+#[derive(Default)]
+struct ViewState {
+    table: TableState,
+    drawer: bool,
+}
+
+impl ViewState {
+    fn move_sel(&mut self, delta: i64, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let cur = self.table.selected().map(|s| s as i64).unwrap_or(-1);
+        let next = (cur + delta).clamp(0, len as i64 - 1);
+        self.table.select(Some(next as usize));
+    }
+}
+
 pub async fn run_tui(
     mut state: TraceState,
     mut rx: mpsc::Receiver<Event>,
     tx: mpsc::Sender<Event>,
-    enricher: Option<Enricher>,
+    enrichment: Enrichment,
 ) -> anyhow::Result<TraceState> {
     let mut terminal = setup_terminal()?;
     // Forward blocking key input onto an async channel.
@@ -79,9 +102,10 @@ pub async fn run_tui(
 
     let mut ticker = interval(Duration::from_millis(120));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut view = ViewState::default();
 
     // Paint an initial frame so the user sees the table immediately.
-    terminal.draw(|f| draw(f, &state))?;
+    terminal.draw(|f| draw(f, &state, &mut view))?;
 
     // The loop NEVER auto-exits: once the trace finishes it holds the final
     // view on screen (like `mtr`/`htop`) so a human can actually read it. The
@@ -92,21 +116,37 @@ pub async fn run_tui(
             maybe_ev = rx.recv() => {
                 match maybe_ev {
                     // Keep folding in late enrichment updates after finish, too.
-                    Some(ev) => { process_event(ev, &mut state, &tx, &enricher); }
+                    Some(ev) => { process_event(ev, &mut state, &tx, &enrichment); }
                     None => { /* producers gone; stay up until the user quits */ }
                 }
             }
             maybe_key = key_rx.recv() => {
                 if let Some(CtEvent::Key(k)) = maybe_key {
                     if k.kind != KeyEventKind::Release {
-                        let quit = matches!(k.code, KeyCode::Char('q') | KeyCode::Esc)
-                            || (k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL));
-                        if quit { break Ok(()); }
+                        match k.code {
+                            KeyCode::Char('q') => break Ok(()),
+                            KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break Ok(()),
+                            // Esc peels back one layer: drawer first, then quit.
+                            KeyCode::Esc => {
+                                if view.drawer { view.drawer = false; } else { break Ok(()); }
+                            }
+                            KeyCode::Up | KeyCode::Char('k') => view.move_sel(-1, state.hops.len()),
+                            KeyCode::Down | KeyCode::Char('j') => view.move_sel(1, state.hops.len()),
+                            KeyCode::Enter | KeyCode::Char('d') => {
+                                if view.table.selected().is_none() {
+                                    view.table.select(Some(0));
+                                }
+                                view.drawer = !view.drawer;
+                            }
+                            _ => {}
+                        }
+                        // Redraw immediately so navigation feels instant.
+                        terminal.draw(|f| draw(f, &state, &mut view))?;
                     }
                 }
             }
             _ = ticker.tick() => {
-                terminal.draw(|f| draw(f, &state))?;
+                terminal.draw(|f| draw(f, &state, &mut view))?;
             }
         }
     };
@@ -151,40 +191,88 @@ fn spawn_input_reader(tx: mpsc::Sender<CtEvent>) {
     });
 }
 
-fn draw(f: &mut Frame, state: &TraceState) {
+fn draw(f: &mut Frame, state: &TraceState, view: &mut ViewState) {
+    // The drift/pin line only exists when there's something to say — the
+    // zero-noise contract in layout form.
+    let notice = drift_notice(state);
+    let mut constraints = vec![
+        Constraint::Length(3), // header
+        Constraint::Min(6),    // table (+ optional drawer)
+    ];
+    if notice.is_some() {
+        constraints.push(Constraint::Length(1));
+    }
+    constraints.push(Constraint::Length(3)); // human ribbon
+    constraints.push(Constraint::Length(1)); // footer / controls
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3), // header
-            Constraint::Min(6),    // table
-            Constraint::Length(3), // human ribbon
-            Constraint::Length(1), // footer / controls
-        ])
+        .constraints(constraints)
         .split(f.size());
 
+    // Clamp selection if the hop list shrank (trim_tail at finish).
+    if let Some(s) = view.table.selected() {
+        if s >= state.hops.len() {
+            view.table.select(state.hops.len().checked_sub(1));
+        }
+    }
+
     draw_header(f, chunks[0], state);
-    draw_table(f, chunks[1], state);
-    draw_ribbon(f, chunks[2], state);
-    draw_footer(f, chunks[3], state);
+
+    // Progressive disclosure: the detail drawer splits off the right side of
+    // the table area only while open — the primary view stays untouched.
+    let selected_hop = view.table.selected().and_then(|s| state.hops.get(s));
+    if let (true, Some(hop)) = (view.drawer, selected_hop) {
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Min(46), Constraint::Length(44)])
+            .split(chunks[1]);
+        draw_table(f, cols[0], state, &mut view.table);
+        draw_drawer(f, cols[1], hop, state);
+    } else {
+        draw_table(f, chunks[1], state, &mut view.table);
+    }
+
+    let mut idx = 2;
+    if let Some(line) = notice {
+        f.render_widget(Paragraph::new(line), chunks[idx]);
+        idx += 1;
+    }
+    draw_ribbon(f, chunks[idx], state);
+    draw_footer(f, chunks[idx + 1], state);
+}
+
+/// One amber (drift) or green (pinned) line — or nothing at all.
+fn drift_notice(state: &TraceState) -> Option<Line<'static>> {
+    if let Some(d) = &state.drift {
+        return Some(Line::from(Span::styled(
+            format!("  {}", d.banner()),
+            Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        )));
+    }
+    if state.pinned {
+        return Some(Line::from(Span::styled(
+            format!("  📌 Pinned as drift baseline for {}", state.target),
+            Style::default().fg(Color::Green),
+        )));
+    }
+    None
 }
 
 fn draw_footer(f: &mut Frame, area: Rect, state: &TraceState) {
+    let hints = "  ↑↓ select · d details · q quit";
     let line = if state.finished {
         Line::from(vec![
             Span::styled(
                 if state.reached { "  ✔ Trace complete " } else { "  ✔ Trace ended " },
                 Style::default().fg(Color::Black).bg(Color::Green).add_modifier(Modifier::BOLD),
             ),
-            Span::styled("  press ", Style::default().fg(Color::Gray)),
-            Span::styled("q", Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
-            Span::styled(" to quit", Style::default().fg(Color::Gray)),
+            Span::styled(hints, Style::default().fg(Color::Gray)),
         ])
     } else {
         Line::from(vec![
             Span::styled("  ● tracing… ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-            Span::styled("  press ", Style::default().fg(Color::DarkGray)),
-            Span::styled("q", Style::default().fg(Color::Gray).add_modifier(Modifier::BOLD)),
-            Span::styled(" to quit", Style::default().fg(Color::DarkGray)),
+            Span::styled(hints, Style::default().fg(Color::DarkGray)),
         ])
     };
     f.render_widget(Paragraph::new(line), area);
@@ -218,14 +306,14 @@ fn draw_header(f: &mut Frame, area: Rect, state: &TraceState) {
     );
 }
 
-fn draw_table(f: &mut Frame, area: Rect, state: &TraceState) {
+fn draw_table(f: &mut Frame, area: Rect, state: &TraceState, ts: &mut TableState) {
     let header = Row::new(
         ["#", "Tag", "Host / IP", "ASN", "Owner / Location", "Loss", "Min", "Avg", "Max", "Jit"]
             .into_iter()
             .map(|h| Cell::from(h).style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD))),
     );
 
-    let rows = state.hops.iter().map(|hop| hop_row(hop));
+    let rows = state.hops.iter().map(hop_row);
 
     let widths = [
         Constraint::Length(3),
@@ -243,15 +331,111 @@ fn draw_table(f: &mut Frame, area: Rect, state: &TraceState) {
     let table = Table::new(rows, widths)
         .header(header)
         .column_spacing(1)
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::DarkGray)).title(" Path "));
 
-    f.render_widget(table, area);
+    f.render_stateful_widget(table, area, ts);
+}
+
+/// The progressive-disclosure drawer: all the heavy metadata (NetBox rack/
+/// serial/interface, geo, probe stats, drift) for one selected hop.
+fn draw_drawer(f: &mut Frame, area: Rect, hop: &Hop, state: &TraceState) {
+    let gray = Style::default().fg(Color::DarkGray);
+    let key = Style::default().fg(Color::Gray);
+    let mut lines: Vec<Line> = Vec::new();
+
+    let kv = |lines: &mut Vec<Line>, k: &str, v: Option<String>| {
+        if let Some(v) = v.filter(|v| !v.is_empty()) {
+            lines.push(Line::from(vec![
+                Span::styled(format!("{k:>9}  "), key),
+                Span::raw(v),
+            ]));
+        }
+    };
+    let section = |lines: &mut Vec<Line>, title: &str| {
+        if !lines.is_empty() {
+            lines.push(Line::raw(""));
+        }
+        lines.push(Line::from(Span::styled(format!("── {title} "), gray)));
+    };
+
+    section(&mut lines, "Identity");
+    kv(&mut lines, "IP", hop.addr.map(|a| a.to_string()));
+    kv(&mut lines, "PTR", hop.hostname.clone());
+
+    if let Some(net) = &hop.net {
+        section(&mut lines, "NetBox");
+        kv(&mut lines, "Device", net.device.clone());
+        kv(&mut lines, "Role", net.role.clone());
+        kv(&mut lines, "Site", net.site.clone());
+        let rack = match (&net.rack, net.position) {
+            (Some(r), Some(u)) => Some(format!("{r} · U{u}")),
+            (Some(r), None) => Some(r.clone()),
+            _ => None,
+        };
+        kv(&mut lines, "Rack", rack);
+        kv(&mut lines, "Iface", net.interface.clone());
+        kv(&mut lines, "Model", net.device_type.clone());
+        kv(&mut lines, "Serial", net.serial.clone());
+        kv(&mut lines, "Status", net.status.clone());
+        kv(&mut lines, "Tenant", net.tenant.clone());
+        let prefix = match (&net.prefix, &net.prefix_role) {
+            (Some(p), Some(r)) => Some(format!("{p} ({r})")),
+            (Some(p), None) => Some(p.clone()),
+            _ => None,
+        };
+        kv(&mut lines, "Prefix", prefix);
+        kv(&mut lines, "DNS", net.dns_name.clone());
+        kv(&mut lines, "Notes", net.description.clone());
+        kv(&mut lines, "Link", net.url.clone().map(|u| {
+            u.trim_start_matches("https://").trim_start_matches("http://").to_string()
+        }));
+    }
+
+    if hop.geo != Default::default() {
+        section(&mut lines, "Internet");
+        kv(&mut lines, "ASN", hop.geo.asn.clone());
+        kv(&mut lines, "Org", hop.geo.org.clone());
+        kv(&mut lines, "ISP", hop.geo.isp.clone());
+        kv(&mut lines, "Location", hop.geo.location_label());
+    }
+
+    section(&mut lines, "Probes");
+    kv(&mut lines, "Sent/Recv", Some(format!("{} / {}  ({:.0}% loss)", hop.sent, hop.recv, hop.loss_pct())));
+    let stats = match (hop.min(), hop.avg(), hop.max()) {
+        (Some(mn), Some(av), Some(mx)) => Some(format!(
+            "{} / {} / {}",
+            fmt_ms(mn),
+            fmt_ms(av),
+            fmt_ms(mx)
+        )),
+        _ => None,
+    };
+    kv(&mut lines, "Min/Av/Mx", stats);
+    kv(&mut lines, "Jitter", hop.jitter().map(fmt_ms));
+    if let Some(d) = &state.drift {
+        if let Some((_, delta)) = d.hop_deltas.iter().find(|(ttl, _)| *ttl == hop.ttl) {
+            kv(&mut lines, "Δ base", Some(format!("{delta:+.1}ms vs {}", d.vs)));
+        }
+    }
+    if hop.pending() {
+        lines.push(Line::from(Span::styled("  … enriching", gray)));
+    }
+
+    let title = format!(" Hop {} — {} ", hop.ttl, hop.tag.label());
+    f.render_widget(
+        Paragraph::new(Text::from(lines))
+            .wrap(Wrap { trim: false })
+            .block(Block::default().borders(Borders::ALL).border_style(Style::default().fg(Color::DarkGray)).title(title)),
+        area,
+    );
 }
 
 fn hop_row(hop: &Hop) -> Row<'static> {
     let tag_span = Span::styled(hop.tag.badge(), tag_style(hop.tag));
 
-    let host = hop.display_host();
+    // Canonical name first: NetBox device > PTR hostname > IP.
+    let host = hop.primary_name();
     let host_style = if hop.addr.is_none() {
         Style::default().fg(Color::DarkGray)
     } else {
@@ -260,18 +444,25 @@ fn hop_row(hop: &Hop) -> Row<'static> {
 
     let asn = hop.geo.asn.clone().unwrap_or_default();
 
-    let owner_loc = {
-        let owner = hop.geo.owner_label();
-        let loc = hop.geo.location_label();
-        match (owner, loc) {
-            (Some(o), Some(l)) => format!("{o} · {l}"),
-            (Some(o), None) => o,
-            (None, Some(l)) => l,
-            (None, None) => {
-                if hop.geo_pending { "…".into() } else { String::new() }
+    // Managed hops carry the micro-context badge ("Role · Site"); everything
+    // else keeps the macro-context (org · city). One column, two worlds.
+    let owner_loc = hop
+        .net
+        .as_ref()
+        .filter(|n| n.is_managed())
+        .and_then(|n| n.role_site_label())
+        .unwrap_or_else(|| {
+            let owner = hop.geo.owner_label();
+            let loc = hop.geo.location_label();
+            match (owner, loc) {
+                (Some(o), Some(l)) => format!("{o} · {l}"),
+                (Some(o), None) => o,
+                (None, Some(l)) => l,
+                (None, None) => {
+                    if hop.pending() { "…".into() } else { String::new() }
+                }
             }
-        }
-    };
+        });
 
     let loss = hop.loss_pct();
     let loss_cell = if hop.sent == 0 {
@@ -300,6 +491,7 @@ fn tag_style(tag: HopTag) -> Style {
     let c = match tag {
         HopTag::Home => Color::Green,
         HopTag::Private => Color::LightGreen,
+        HopTag::Managed => Color::LightCyan,
         HopTag::LocalIsp => Color::Cyan,
         HopTag::Backbone => Color::Blue,
         HopTag::Exchange => Color::Magenta,
@@ -354,7 +546,7 @@ pub async fn run_plain(
     mut state: TraceState,
     mut rx: mpsc::Receiver<Event>,
     tx: mpsc::Sender<Event>,
-    enricher: Option<Enricher>,
+    enrichment: Enrichment,
 ) -> anyhow::Result<TraceState> {
     println!("pathview → {} ({})", state.target, state.target_ip);
     println!("{}", "─".repeat(60));
@@ -362,7 +554,7 @@ pub async fn run_plain(
     let mut printed = vec![false; state.hops.len() + 2];
 
     while let Some(ev) = rx.recv().await {
-        let finished = process_event(ev, &mut state, &tx, &enricher);
+        let finished = process_event(ev, &mut state, &tx, &enrichment);
         // Stream a line the first time each hop resolves an address.
         for hop in &state.hops {
             let idx = hop.ttl as usize;
@@ -382,17 +574,15 @@ pub async fn run_plain(
         }
     }
 
-    // Give in-flight enrichment a brief window to complete for the summary.
-    // Skip entirely when enrichment is disabled — nothing more is coming.
-    if enricher.is_some() {
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
-        while state.hops.iter().any(|h| h.geo_pending) {
-            match tokio::time::timeout_at(deadline, rx.recv()).await {
-                Ok(Some(ev)) => {
-                    process_event(ev, &mut state, &tx, &enricher);
-                }
-                _ => break,
+    // Give in-flight enrichment (geo, PTR, NetBox alike) a brief window to
+    // land in the summary. When nothing is pending, this exits immediately.
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+    while state.any_pending() {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Ok(Some(ev)) => {
+                process_event(ev, &mut state, &tx, &enrichment);
             }
+            _ => break,
         }
     }
 
@@ -410,15 +600,24 @@ fn print_plain_summary(state: &TraceState) {
     );
     println!("{}", "─".repeat(92));
     for hop in &state.hops {
+        // Managed hops swap the trailing column to their micro-context
+        // ("Role · Site"); everyone else keeps geo city/country.
+        let location = hop
+            .net
+            .as_ref()
+            .filter(|n| n.is_managed())
+            .and_then(|n| n.role_site_label())
+            .or_else(|| hop.geo.location_label())
+            .unwrap_or_default();
         println!(
             "{:>2}  {:<21} {:<22} {:<9} {:<6} {:<9} {}",
             hop.ttl,
             hop.tag.label(),
-            truncate(&hop.display_host(), 22),
+            truncate(&hop.primary_name(), 22),
             hop.geo.asn.clone().unwrap_or_default(),
             if hop.sent == 0 { String::new() } else { format!("{:.0}%", hop.loss_pct()) },
             hop.avg().map(fmt_ms).unwrap_or_else(|| "*".into()),
-            hop.geo.location_label().unwrap_or_default(),
+            location,
         );
     }
     println!("{}", "═".repeat(92));
@@ -434,6 +633,14 @@ fn print_plain_summary(state: &TraceState) {
     }
     if !journey.is_empty() {
         println!("\n{}", journey.join("  →  "));
+    }
+
+    // Drift + baseline notices: one line each, only when there's news.
+    if let Some(d) = &state.drift {
+        println!("\n\x1b[1;33m{}\x1b[0m", d.banner());
+    }
+    if state.pinned {
+        println!("\n📌 Pinned as drift baseline for {}", state.target);
     }
 }
 

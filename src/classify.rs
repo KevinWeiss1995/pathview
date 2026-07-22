@@ -47,6 +47,13 @@ fn classify_one(
         return HopTag::Destination;
     }
 
+    // Documented in the org's IPAM/DCIM → it's *your* infrastructure, which
+    // outranks the address-based heuristics below (a NetBox-managed hop may
+    // well be RFC1918 or even publicly numbered).
+    if hop.net.as_ref().is_some_and(|n| n.is_managed()) {
+        return HopTag::Managed;
+    }
+
     if is_private(addr) {
         // The very first private hop is "home"; deeper private hops are CGNAT
         // or double-NAT territory.
@@ -119,4 +126,34 @@ pub fn is_private(addr: IpAddr) -> bool {
 fn is_cgnat(v4: Ipv4Addr) -> bool {
     let o = v4.octets();
     o[0] == 100 && (64..=127).contains(&o[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::NetInfo;
+
+    fn hop(ttl: u8, ip: &str) -> Hop {
+        Hop { ttl, addr: Some(ip.parse().unwrap()), ..Default::default() }
+    }
+
+    #[test]
+    fn netbox_managed_outranks_private_heuristics() {
+        let target = "1.1.1.1".parse().unwrap();
+        let mut hops = vec![hop(1, "10.0.0.1"), hop(2, "10.9.0.5"), hop(3, "1.1.1.1")];
+        hops[1].net = Some(NetInfo { device: Some("dc1-spine-01".into()), ..Default::default() });
+        classify(&mut hops, target);
+        assert_eq!(hops[0].tag, HopTag::Home, "undocumented first private hop stays Home");
+        assert_eq!(hops[1].tag, HopTag::Managed, "NetBox device wins over Private");
+        assert_eq!(hops[2].tag, HopTag::Destination, "destination outranks everything");
+    }
+
+    #[test]
+    fn prefix_only_membership_is_managed_too() {
+        let target = "1.1.1.1".parse().unwrap();
+        let mut hops = vec![hop(1, "203.0.113.9")];
+        hops[0].net = Some(NetInfo { prefix: Some("203.0.113.0/24".into()), ..Default::default() });
+        classify(&mut hops, target);
+        assert_eq!(hops[0].tag, HopTag::Managed, "documented prefix marks public hop as yours");
+    }
 }

@@ -41,9 +41,30 @@ pub struct Cli {
     #[arg(long)]
     pub plain: bool,
 
-    /// Skip GeoIP/ASN enrichment entirely (fully offline, no outbound calls).
+    /// Skip ALL enrichment — GeoIP/ASN, reverse DNS, and NetBox
+    /// (fully offline, no outbound calls of any kind).
     #[arg(long)]
     pub no_enrich: bool,
+
+    /// Skip reverse-DNS (PTR) lookups only.
+    #[arg(long)]
+    pub no_ptr: bool,
+
+    /// Enable NetBox IPAM/DCIM enrichment (device / role / site per hop).
+    /// OFF by default. Requires credentials via NETBOX_URL + NETBOX_TOKEN
+    /// (environment) or ~/.config/pathview/config.toml.
+    #[arg(long)]
+    pub netbox: bool,
+
+    /// Pin this trace as the drift baseline for the target: future traces
+    /// report route/latency changes against it.
+    #[arg(long)]
+    pub pin: bool,
+
+    /// Write a commented config template to ~/.config/pathview/config.toml
+    /// (for NetBox credentials and DNS options), then exit.
+    #[arg(long)]
+    pub init_config: bool,
 
     /// Generate an interactive Leaflet map of the route on completion.
     ///

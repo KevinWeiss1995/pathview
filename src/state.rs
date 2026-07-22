@@ -24,6 +24,12 @@ pub struct TraceState {
     pub notices: Vec<String>,
     /// True once we've seen a reply from the destination IP.
     pub reached: bool,
+    /// Set when `--pin` was requested: this trace becomes the drift baseline.
+    pub pin: bool,
+    /// True once the baseline was actually saved (drives the confirmation UI).
+    pub pinned: bool,
+    /// Drift vs baseline/previous trace, computed once at `Finished`.
+    pub drift: Option<crate::history::DriftReport>,
 }
 
 /// What changed after applying an event — lets the caller trigger side effects
@@ -47,7 +53,15 @@ impl TraceState {
             finished_at: None,
             notices: Vec::new(),
             reached: false,
+            pin: false,
+            pinned: false,
+            drift: None,
         }
+    }
+
+    /// Any enrichment (geo / PTR / NetBox) still in flight?
+    pub fn any_pending(&self) -> bool {
+        self.hops.iter().any(|h| h.pending())
     }
 
     /// Wall-clock duration of the trace: live-updating while running, frozen
@@ -99,16 +113,38 @@ impl TraceState {
                 self.reclassify();
             }
 
-            Event::Geo { ip, geo, hostname } => {
+            Event::Geo { ip, geo } => {
                 for hop in self.hops.iter_mut() {
                     if hop.addr == Some(ip) {
                         hop.geo = geo.clone();
                         hop.geo_pending = false;
+                    }
+                }
+                self.reclassify();
+            }
+
+            Event::Ptr { ip, hostname } => {
+                for hop in self.hops.iter_mut() {
+                    if hop.addr == Some(ip) {
+                        hop.ptr_pending = false;
                         if let Some(h) = &hostname {
                             hop.hostname = Some(h.clone());
                         }
                     }
                 }
+                // No reclassify: PTR names don't change a hop's role.
+            }
+
+            Event::Net { ip, net } => {
+                for hop in self.hops.iter_mut() {
+                    if hop.addr == Some(ip) {
+                        hop.net_pending = false;
+                        if let Some(n) = &net {
+                            hop.net = Some(n.clone());
+                        }
+                    }
+                }
+                // NetBox membership *does* change classification (Managed).
                 self.reclassify();
             }
 

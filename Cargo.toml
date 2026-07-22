@@ -1,6 +1,6 @@
 [package]
 name = "pathview"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.75"
 description = "A modern, fast, beautiful traceroute replacement with human-readable path tagging and an opt-in interactive map."
@@ -93,6 +93,11 @@ crossterm = { version = "0.27", features = ["event-stream"] }
 # ---- Map / browser ------------------------------------------------------
 open = "5.1"
 dirs = "5.0"
+
+# ---- Enterprise enrichment (PTR / NetBox / config) -----------------------
+# System-resolver PTR lookups (honors /etc/hosts, VPN split-DNS, corp DNS).
+dns-lookup = "2"
+toml = "0.8"
 
 [profile.release]
 opt-level = 3

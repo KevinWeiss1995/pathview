@@ -66,12 +66,12 @@ impl Enricher {
                 org: Some("Private network".into()),
                 ..Default::default()
             };
-            let _ = tx.send(Event::Geo { ip, geo, hostname: None }).await;
+            let _ = tx.send(Event::Geo { ip, geo }).await;
             return;
         }
 
         if let Some(geo) = self.cache.lock().await.get(&ip).cloned() {
-            let _ = tx.send(Event::Geo { ip, geo, hostname: None }).await;
+            let _ = tx.send(Event::Geo { ip, geo }).await;
             return;
         }
 
@@ -80,9 +80,7 @@ impl Enricher {
             let mut cache = self.cache.lock().await;
             cache.insert(ip, geo.clone());
         }
-        // Reverse DNS is best-effort and parallel-friendly.
-        let hostname = reverse_dns(ip).await;
-        let _ = tx.send(Event::Geo { ip, geo, hostname }).await;
+        let _ = tx.send(Event::Geo { ip, geo }).await;
     }
 
     async fn fetch(&self, ip: IpAddr) -> Option<GeoInfo> {
@@ -116,19 +114,78 @@ impl Default for Enricher {
     }
 }
 
-/// Best-effort reverse DNS via the system resolver (runs on a blocking pool).
-async fn reverse_dns(ip: IpAddr) -> Option<String> {
-    tokio::task::spawn_blocking(move || {
-        // `lookup_addr` isn't in std; use a tiny getnameinfo shim via ToSocketAddrs
-        // is not reverse. Keep it dependency-free by returning None here and
-        // letting callers rely on IP display. Hook a `hickory-resolver` here
-        // for production-grade PTR lookups.
-        let _ = ip;
-        Option::<String>::None
-    })
-    .await
-    .ok()
-    .flatten()
+// ---------------------------------------------------------------------------
+// Enrichment orchestrator: geo + PTR + NetBox behind one fire-and-forget door
+// ---------------------------------------------------------------------------
+
+/// Bundles every enrichment source. Each is optional and independent; when a
+/// new hop IP appears, [`Enrichment::spawn_for_ip`] fans out one background
+/// task per enabled source, each reporting home through the same event bus.
+/// Nothing here can ever delay a probe or block a render.
+#[derive(Clone, Default)]
+pub struct Enrichment {
+    pub geo: Option<Enricher>,
+    pub ptr: Option<crate::ptr::PtrResolver>,
+    pub netbox: Option<Arc<crate::netbox::NetBoxClient>>,
+}
+
+impl Enrichment {
+    pub fn build(cli: &crate::cli::Cli, cfg: &crate::config::Config) -> Self {
+        // --no-enrich means what it says: fully offline, no lookups of any kind.
+        if cli.no_enrich {
+            return Enrichment::default();
+        }
+        Enrichment {
+            geo: Some(Enricher::new()),
+            ptr: (!cli.no_ptr && cfg.ptr_enabled)
+                .then(|| crate::ptr::PtrResolver::new(cfg.ptr_timeout_ms)),
+            // NetBox is strictly opt-in: only the `--netbox` flag activates it,
+            // and only then if credentials are configured.
+            netbox: cli
+                .netbox
+                .then(|| cfg.netbox.as_ref().and_then(crate::netbox::NetBoxClient::new))
+                .flatten()
+                .map(Arc::new),
+        }
+    }
+
+    /// Fan out background lookups for a newly-discovered hop IP.
+    pub fn spawn_for_ip(&self, ip: IpAddr, tx: &mpsc::Sender<Event>) {
+        if ip.is_unspecified() {
+            return;
+        }
+        if let Some(geo) = self.geo.clone() {
+            let tx = tx.clone();
+            tokio::spawn(async move { geo.enrich(ip, tx).await });
+        }
+        if let Some(ptr) = self.ptr.clone() {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let hostname = ptr.lookup(ip).await;
+                let _ = tx.send(Event::Ptr { ip, hostname }).await;
+            });
+        }
+        if let Some(nb) = self.netbox.clone() {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let net = nb.lookup(ip).await;
+                let _ = tx.send(Event::Net { ip, net }).await;
+            });
+        }
+    }
+
+    /// Persist every cache. Call once at shutdown.
+    pub async fn flush(&self) {
+        if let Some(g) = &self.geo {
+            g.flush().await;
+        }
+        if let Some(p) = &self.ptr {
+            p.flush().await;
+        }
+        if let Some(n) = &self.netbox {
+            n.flush().await;
+        }
+    }
 }
 
 // ---- Provider wire format -------------------------------------------------

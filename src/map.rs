@@ -157,6 +157,19 @@ struct HopPoint {
     loss: f64,
     #[serde(rename = "isDest")]
     is_dest: bool,
+    // ---- NetBox micro-context (empty strings when unmanaged) -------------
+    device: String,
+    #[serde(rename = "nbRole")]
+    nb_role: String,
+    site: String,
+    rack: String,
+    #[serde(rename = "rackU")]
+    rack_u: Option<u16>,
+    iface: String,
+    #[serde(rename = "deviceType")]
+    device_type: String,
+    #[serde(rename = "nbUrl")]
+    nb_url: String,
 }
 
 #[derive(Serialize)]
@@ -184,25 +197,43 @@ fn render_html(state: &TraceState) -> String {
     let points: Vec<HopPoint> = state
         .hops
         .iter()
-        .map(|h| HopPoint {
-            ttl: h.ttl,
-            ip: h.addr.map(|a| a.to_string()).unwrap_or_default(),
-            host: h.display_host(),
-            lat: h.geo.lat,
-            lon: h.geo.lon,
-            role: h.tag.role_key(),
-            tag: h.tag.label().to_string(),
-            emoji: h.tag.emoji(),
-            org: h.geo.owner_label().unwrap_or_default(),
-            isp: h.geo.isp.clone().unwrap_or_default(),
-            location: h.geo.location_label().unwrap_or_default(),
-            asn: h.geo.asn.clone().unwrap_or_default(),
-            country: h.geo.country.clone().unwrap_or_default(),
-            rtt_avg: ms(h.avg()),
-            rtt_min: ms(h.min()),
-            rtt_max: ms(h.max()),
-            loss: (h.loss_pct() * 10.0).round() / 10.0,
-            is_dest: h.addr == Some(target_ip),
+        .map(|h| {
+            let net = h.net.clone().unwrap_or_default();
+            HopPoint {
+                ttl: h.ttl,
+                ip: h.addr.map(|a| a.to_string()).unwrap_or_default(),
+                host: h.primary_name(),
+                // Private DC hops have no GeoIP — NetBox *site* coordinates
+                // put them on the map anyway, so the path starts in your
+                // datacenter instead of at the first public hop.
+                lat: h.geo.lat.or(net.site_lat),
+                lon: h.geo.lon.or(net.site_lon),
+                role: h.tag.role_key(),
+                tag: h.tag.label().to_string(),
+                emoji: h.tag.emoji(),
+                org: h.geo.owner_label().unwrap_or_default(),
+                isp: h.geo.isp.clone().unwrap_or_default(),
+                location: h
+                    .geo
+                    .location_label()
+                    .or_else(|| net.site.clone())
+                    .unwrap_or_default(),
+                asn: h.geo.asn.clone().unwrap_or_default(),
+                country: h.geo.country.clone().unwrap_or_default(),
+                rtt_avg: ms(h.avg()),
+                rtt_min: ms(h.min()),
+                rtt_max: ms(h.max()),
+                loss: (h.loss_pct() * 10.0).round() / 10.0,
+                is_dest: h.addr == Some(target_ip),
+                device: net.device.clone().unwrap_or_default(),
+                nb_role: net.role.clone().or(net.prefix_role.clone()).unwrap_or_default(),
+                site: net.site.clone().unwrap_or_default(),
+                rack: net.rack.clone().unwrap_or_default(),
+                rack_u: net.position,
+                iface: net.interface.clone().unwrap_or_default(),
+                device_type: net.device_type.clone().unwrap_or_default(),
+                nb_url: net.url.clone().unwrap_or_default(),
+            }
         })
         .collect();
 
